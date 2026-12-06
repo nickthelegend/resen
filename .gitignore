@@ -1,0 +1,12 @@
+node_modules/
+.env
+.env.*
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+contracts/lib/
+deployments.fork.json
+runs/
+deploy-sepolia.log
+.vercel
+!.env.example
