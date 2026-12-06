@@ -39,7 +39,7 @@ prices. In the demo we prompt-inject alpha live; the chain decides, not the mode
   risk input to another pool's hook in the same block.
 
 **Live demo:** https://resen-desk.vercel.app
-**GitHub:** (public repo URL, after Nick's OK)
+**GitHub:** https://github.com/nickthelegend/resen
 **Video:** (Drive/YouTube link of `resen-film/out/resen.mp4`)
 
 **Partner prizes (max 3):**
