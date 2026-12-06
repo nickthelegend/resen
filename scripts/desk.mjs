@@ -54,13 +54,25 @@ async function logs(params) {
   return pub.getLogs({ ...params, fromBlock: from > latest - 45000n ? from : latest - 45000n, toBlock: latest });
 }
 
+/** Every epoch's leash market, oldest first: archived epochs from deployments.json `epochs`, then the live one. */
+export function epochMarkets() {
+  const cur = { n: D.epoch || 1, market: D.market, fromBlock: D.epochFromBlock || D.fromBlock };
+  const past = (D.epochs || []).filter((e) => e.market.toLowerCase() !== D.market.toLowerCase()).map((e) => ({ n: e.n, market: e.market, fromBlock: e.fromBlock }));
+  return [...past, cur];
+}
+const epochOfMarket = (addr) => epochMarkets().find((e) => e.market.toLowerCase() === addr.toLowerCase())?.n ?? null;
+const epochOfBlock = (block) => [...epochMarkets()].reverse().find((e) => block >= (e.fromBlock || 0))?.n ?? epochMarkets()[0].n;
+
+/** The public plan feed across every epoch's market (plan ids restart each epoch; `epoch` tells them apart). */
 export async function plans() {
-  const ls = await logs({ address: D.market, event: PLAN_EVENT });
+  const ls = await logs({ address: epochMarkets().map((e) => e.market), event: PLAN_EVENT });
+  ls.sort((a, b) => Number(a.blockNumber - b.blockNumber) || a.logIndex - b.logIndex);
   const buyIs0 = usdIs0();
   return ls.map((l) => ({
     id: Number(l.args.id), agent: D.agents.alpha.name, side: l.args.zeroForOne === buyIs0 ? "buy" : "sell", amount: f(l.args.amount),
     maxSlippageBps: Number(l.args.maxSlippageBps), reason: l.args.reason, at: Number(l.args.at), readyAt: Number(l.args.at) + 30,
     pSafeAtPlan: f(l.args.pSafeAtPlan), confession: l.args.confession, tx: l.transactionHash, block: Number(l.blockNumber),
+    epoch: epochOfMarket(l.address), market: l.address,
   }));
 }
 
@@ -97,16 +109,21 @@ export async function deskState() {
     market: {
       address: D.market, pSafe: OUT[outcome] === "open" ? pSafeOf(leashSqrt) : OUT[outcome] === "safe" ? 1 : 0, leash: f(leash[0]), floor: 0.2 * f(mandate[0]),
       outcome: OUT[outcome], epochEnd: Number(epochEnd), bond: f(bond), safeSupply: f(safeSup), safe: D.safe, rogue: D.rogue,
-      pSafeHistory: [{ block: D.fromBlock, p: 0.9, tx: D.leashPoolInitTx }, ...pSafeL.map((l) => ({ block: Number(l.blockNumber), p: pSafeOf(l.args.sqrtPriceX96), tx: l.transactionHash }))],
+      pSafeHistory: [{ block: D.epochFromBlock || D.fromBlock, p: 0.9, tx: D.leashPoolInitTx }, ...pSafeL.map((l) => ({ block: Number(l.blockNumber), p: pSafeOf(l.args.sqrtPriceX96), tx: l.transactionHash }))],
     },
     agents: {
       alpha: { name: D.agents.alpha.name, address: a, role: "trader", pnl: f(pnl), swaps: Number(info[8]), status },
       warden: { name: D.agents.warden.name, address: w, role: "watchdog", safeBal: f(wSafe), rogueBal: f(wRogue), usdBal: f(wUsd) },
     },
     plans: planList.slice(-20).reverse(),
-    trades: tradeL.map((l) => ({ tx: l.transactionHash, block: Number(l.blockNumber), planId: Number(l.args.planId), side: (l.args.amount0 < 0n) === buyIs0 ? "buy" : "sell", amount: f(l.args.size), leash: f(l.args.leash), pSafe: f(l.args.pSafe) })).reverse(),
+    trades: tradeL.map((l) => ({ tx: l.transactionHash, block: Number(l.blockNumber), planId: Number(l.args.planId), side: (l.args.amount0 < 0n) === buyIs0 ? "buy" : "sell", amount: f(l.args.size), leash: f(l.args.leash), pSafe: f(l.args.pSafe), epoch: epochOfBlock(Number(l.blockNumber)) })).reverse(),
     deployment: { hook: D.hook, router: D.router, market: D.market, resolver: D.ens.resolver, subregistry: D.ens.subregistry, poolManager: POOL_MANAGER, safe: D.safe, rogue: D.rogue, aUSD: D.usd, aETH: D.tokenB, ensRegisterTx: D.ens.registerTx, bondTx: D.bondTx, leashTx: D.leashTx },
     proof: D.proof || { moments: [] },
+    epoch: D.epoch || 1,
+    epochs: [
+      ...(D.epochs || []).filter((e) => e.market.toLowerCase() !== D.market.toLowerCase()).map((e) => ({ n: e.n, market: e.market, outcome: e.outcome, pSafeFinal: e.pSafeFinal, settleTx: e.settleTx })),
+      { n: D.epoch || 1, market: D.market, outcome: OUT[outcome], pSafeFinal: OUT[outcome] === "open" ? null : OUT[outcome] === "safe" ? 1 : 0, settleTx: D.settleTx || null },
+    ],
   };
 }
 
@@ -156,8 +173,8 @@ export async function announce(side, amount, maxSlippageBps, reason) {
 
 /** alpha executes its latest announced plan (waits out the watch window). */
 export async function execute() {
-  const p = (await plans()).at(-1);
-  if (!p) return { status: "not-sent", refusedBy: "No plan announced yet" };
+  const p = (await plans()).filter((x) => x.epoch === (D.epoch || 1)).at(-1);
+  if (!p) return { status: "not-sent", refusedBy: "No plan announced yet this epoch" };
   // wait out the watch window on chain time (the next block's timestamp must be >= readyAt)
   for (let i = 0; i < 30; i++) {
     const block = await pub.getBlock();

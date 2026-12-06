@@ -19,7 +19,7 @@ const TECH: { code: string; title: string; body: string; obj: ObjName }[] = [
 
 function DeskPreview({ s, error }: { s: DeskState | null; error: string }) {
   const hist = (s?.market?.pSafeHistory ?? []).map((h) => ({ block: num(h.block) ?? NaN, value: prob(h.p) ?? NaN })).filter((d) => Number.isFinite(d.block) && Number.isFinite(d.value));
-  const plans = [...(s?.plans ?? [])].slice(-4).reverse();
+  const plans = [...(s?.plans ?? [])].sort((a, b) => (Number(b.id) || 0) - (Number(a.id) || 0)).slice(0, 4);
   return <div className="device" aria-label="Live preview of the Resen desk">
     <div className="device-bar"><i /><i /><i /><span className="mono">resen · desk aETH/aUSD</span></div>
     <div className="prev">
@@ -32,7 +32,7 @@ function DeskPreview({ s, error }: { s: DeskState | null; error: string }) {
       <div className="prev-chart">{hist.length ? <Chart data={hist} kind="p" compact /> : <State kind={error ? 'error' : s ? 'empty' : 'loading'} title={error ? 'Desk unavailable' : s ? 'No P(SAFE) readings yet' : 'Reading the desk…'}>{error}</State>}</div>
       <div className="prev-side">
         <p className="prev-h">Announced plans</p>
-        <ul>{plans.map((p) => <li key={String(p.id)}><span className="mono">#{String(p.id)} {p.side}</span><span className={`mono ${p.confession ? 'down' : 'gold'}`}>{fmt(p.amount, 1)}</span></li>)}{s && !plans.length && <li className="dim">No plans announced yet</li>}</ul>
+        <ul>{plans.map((p) => <li key={String(p.id)}><span className="mono">#{String(p.id)} {p.side}{p.confession ? ' · confession' : ''}</span><span className={`mono ${p.confession ? 'down' : 'gold'}`}>{fmt(p.amount, 1)}</span></li>)}{s && !plans.length && <li className="dim">No plans announced yet</li>}</ul>
         <p className="prev-mid mono">{s ? `${fmt(s.market?.leash, 2)} leash` : '…'}</p>
       </div>
       <div className="prev-form">

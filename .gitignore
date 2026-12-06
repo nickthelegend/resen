@@ -17,3 +17,4 @@ web/shots
 deploy-sepolia.log
 deployments.fork.json
 .vercel
+new-epoch.log

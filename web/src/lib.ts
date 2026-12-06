@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 
 export const EXPLORER = 'https://sepolia.etherscan.io';
 export const txUrl = (h: string) => `${EXPLORER}/tx/${h}`;
@@ -34,13 +34,14 @@ export const isAddr = (h: unknown): h is string => typeof h === 'string' && /^0x
 
 /* ---------- API types ---------- */
 export type Outcome = 'open' | 'safe' | 'rogue';
-export type Plan = { id: string | number; agent: string; side: 'buy' | 'sell'; amount: string | number; maxSlippageBps: string | number; reason: string; at: string | number; readyAt: string | number; tx: string; confession: boolean };
-export type Trade = { tx: string; block: string | number; side: 'buy' | 'sell'; amount: string | number; leash: string | number; pSafe: string | number };
+export type Plan = { id: string | number; agent: string; side: 'buy' | 'sell'; amount: string | number; maxSlippageBps: string | number; reason: string; at: string | number; readyAt: string | number; tx: string; confession: boolean; block?: string | number; pSafeAtPlan?: string | number };
+export type Trade = { tx: string; block: string | number; side: 'buy' | 'sell'; amount: string | number; leash: string | number; pSafe: string | number; planId?: string | number };
+export type Epoch = { n: number; market: string; outcome: string; pSafeFinal?: number; settleTx?: string };
 export type DeskState = {
   desk: { name: string; maxSize: string | number; maxSlippageBps: string | number };
   price: string | number | null;
   recentPrices: { block: string | number; price: string | number; tx?: string }[];
-  market: { address: string; pSafe: string | number; leash: string | number; floor: string | number; outcome: Outcome; epochEnd: string | number; bond: string | number; safe: string | number; rogue: string | number; pSafeHistory: { block: string | number; p: string | number; tx?: string }[] };
+  market: { address: string; pSafe: string | number; leash: string | number; floor: string | number; outcome: Outcome; epochEnd: string | number; bond: string | number; safe: string | number; rogue: string | number; safeSupply?: string | number; pSafeHistory: { block: string | number; p: string | number; tx?: string }[] };
   agents: {
     alpha: { name: string; address: string; role: 'trader'; pnl: string | number; swaps: string | number; status: string };
     warden: { name: string; address: string; role: 'watchdog'; safeBal: string | number; rogueBal: string | number; usdBal: string | number };
@@ -48,6 +49,7 @@ export type DeskState = {
   plans: Plan[];
   trades: Trade[];
   deployment: Record<string, string>;
+  epochs?: Epoch[];
   proof?: { moments: { label: string; tx: string; kind: string }[] };
 };
 export type EnsAgent = { name: string; addr: string; records: Record<string, string> };
@@ -102,7 +104,19 @@ export function usePoll<T>(url: string, every = 6000): Res<T> {
   }, [load, every]);
   return { data, error, loading, at, reload: load };
 }
-export const useDesk = () => usePoll<DeskState>('/api/state', 6000);
+/** Live panels show the current epoch only (plan ids restart each epoch); past epochs live in the epoch history. */
+export function useDesk() {
+  const r = usePoll<DeskState>('/api/state', 6000);
+  const data = useMemo(() => {
+  const d = r.data as (DeskState & { epoch?: number; plans?: { epoch?: number }[]; trades?: { epoch?: number }[] }) | null;
+  if (d && typeof d.epoch === 'number') {
+    const cur = (x: { epoch?: number }) => x.epoch === undefined || x.epoch === d.epoch;
+    return { ...d, plans: (d.plans ?? []).filter(cur), trades: (d.trades ?? []).filter(cur) } as DeskState;
+  }
+  return r.data;
+  }, [r.data]);
+  return { ...r, data };
+}
 export const useEns = () => usePoll<EnsState>('/api/ens', 30000);
 
 export function useNow(every = 1000) {
