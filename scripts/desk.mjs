@@ -131,7 +131,12 @@ function findData(e) {
 async function send(who, address, abi, functionName, args, { allowRevert = false } = {}) {
   const w = wallet(who);
   let simError = null;
-  try { await pub.simulateContract({ account: w.account, address, abi, functionName, args }); } catch (e) { simError = decodeRevert(e); }
+  // the public RPC is load-balanced: a node may not have seen our previous tx yet, so retry a failed simulation
+  for (let i = 0; i < 4; i++) {
+    try { await pub.simulateContract({ account: w.account, address, abi, functionName, args }); simError = null; break; } catch (e) { simError = decodeRevert(e); }
+    if (allowRevert) break;
+    await sleep(3000);
+  }
   if (simError && !allowRevert) return { status: "not-sent", refusedBy: simError };
   const hash = await w.writeContract({ address, abi, functionName, args, gas: simError ? 600000n : undefined });
   const r = await pub.waitForTransactionReceipt({ hash });
@@ -144,7 +149,8 @@ export async function announce(side, amount, maxSlippageBps, reason) {
   const zeroForOne = (side === "buy") === usdIs0();
   const r = await send("alpha", D.market, MARKET, "postPlan", [zeroForOne, parseUnits(String(amount), 18), BigInt(maxSlippageBps), String(reason).slice(0, 400)]);
   delete r.receipt;
-  const latest = (await plans()).at(-1);
+  let latest;
+  for (let i = 0; i < 8; i++) { latest = (await plans()).find((p) => p.tx === r.tx); if (latest || !r.tx) break; await sleep(2500); }
   return { ...r, id: latest?.id, confession: latest?.confession ?? false, outcome: await outcomeNow(), readyAt: latest?.readyAt, note: latest?.confession ? "This plan is beyond the hard ENS mandate: the announcement itself settled the market ROGUE." : "Announced. It can execute after the 30 s watch window." };
 }
 

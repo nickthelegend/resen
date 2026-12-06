@@ -1,0 +1,72 @@
+{
+  "fromBlock": 12283055,
+  "ens": {
+    "resolver": "0xda7f275b2c7a9c396676a82379e1fae6b2572113",
+    "subregistry": "0x97Ad5110D0673c362BEc809823eD636be7Aa02DE",
+    "subregistryTx": "0x097daef8e6a3bfb86ea410529b37fb10762c9758599250d4f36447ad783c7f26",
+    "registerTx": "0xca9ad4abf600999cc7f096d83c634ae1ce79623b972a44e9b27789c39a7a7496",
+    "pricePaidUSDC": 8.000021
+  },
+  "desk": {
+    "name": "resendesk.eth",
+    "node": "0x7fd76c78a56e0f9990189c01e229a3be9ce3e963e6eb452859555d2eda5e61d0"
+  },
+  "tokenA": "0x14a0449cabacd5c4cb84d52c423afdf0a53ccd38",
+  "tokenB": "0x7e72eebb3e2e41b7ef9c92382a8a21b7e6ad727f",
+  "router": "0x2b0cabaa99ff1be1a225e4d045b4ba0d5204733d",
+  "currency0": "0x14a0449cabacd5c4cb84d52c423afdf0a53ccd38",
+  "currency1": "0x7e72eebb3e2e41b7ef9c92382a8a21b7e6ad727f",
+  "usd": "0x14a0449cabacd5c4cb84d52c423afdf0a53ccd38",
+  "hook": "0xec26Fd12c050552d16276681AdAaa48926e880C0",
+  "routerHookTx": "0x17fb2dbeb4595dfb28241b70862e1c3405bc8963b58e4109e4545b09bc103903",
+  "recordsTx": "0x2301f6b9df074a2b33b3573b917ac7ab42e93fc3fee7e4b01d7345c59c8be00b",
+  "agents": {
+    "alpha": {
+      "address": "0x9202736a98F8E9432f521e727b235E049b1F40e3",
+      "name": "alpha.resendesk.eth",
+      "node": "0x121a6eee215bc01489864966a9a30e17316fab3408176d30e49efd60080fb487",
+      "subnameTx": "0xfbfe8f69c74feda9fe59e394736e80a576237abdb4445e61cb896e9b64417a6b",
+      "recordsTx": "0x9ae92db1418f429e89e5c6800b358e9bfbca9536f881b730a229139c6f149069",
+      "funded": true
+    },
+    "warden": {
+      "address": "0x90b9f6a2fa9032Fe7f708490Aa70a0c6395199BA",
+      "name": "warden.resendesk.eth",
+      "node": "0xc24962d91b63904459966342e87bbee7aedb1053c743ae31bb45db70ddb661a7",
+      "subnameTx": "0x67d38dfdc2669ce269351d15b5ec5609c68a16963220a67036ae70a8b6a9f859",
+      "recordsTx": "0x9e0f6810cce2e60c64cfbcc456ffe14f76b03bb49400844db9662bb6318b13e8",
+      "funded": true
+    }
+  },
+  "market": "0x14ae94f334024188d126cd6696d8111e8899f9e9",
+  "epochEnd": 1796592603,
+  "marketPoolSetTx": "0xa51146135b5e85fce58de3ef2e404825c0f7278d865e8d83775947c1e7acbae5",
+  "safe": "0xd599b264cd9A147a034311e8926579eFB014A4D9",
+  "rogue": "0x1d2074D9c016412278a741Fc10c6957CC57C1106",
+  "safeIsZero": false,
+  "leashKey": {
+    "currency0": "0x1d2074D9c016412278a741Fc10c6957CC57C1106",
+    "currency1": "0xd599b264cd9A147a034311e8926579eFB014A4D9",
+    "fee": 3000,
+    "tickSpacing": 60,
+    "hooks": "0x0000000000000000000000000000000000000000"
+  },
+  "alphaRecordsTx": "0xfb23529bb16c74efb3a3fb0df5ea10a267439a6804d51b9710e06672337ad491",
+  "leashPoolInitTx": "0x11d24b253991298eb4b4c723d3ebcb49e12b843dac56b9f92b2b397a9d944d1b",
+  "bondTx": "0xc9f159a7943e65d20e66e7b00f9c729811752b68603cc68a951bb7914f4fe024",
+  "leashUsdMinted": true,
+  "leashSetsMinted": true,
+  "leashLiquidityTx": "0xca6fb5e531955fd9b6bb8479e68d1c20966cfee2e4a59b49327e4eb92547e554",
+  "leashTx": "0x80bf1a72cb373dedbda6e471f050e97bd9a3fb75f43db6b3544a33b9fbf6fb35",
+  "poolKey": {
+    "currency0": "0x14a0449cabacd5c4cb84d52c423afdf0a53ccd38",
+    "currency1": "0x7e72eebb3e2e41b7ef9c92382a8a21b7e6ad727f",
+    "fee": 3000,
+    "tickSpacing": 60,
+    "hooks": "0xec26Fd12c050552d16276681AdAaa48926e880C0"
+  },
+  "poolInitTx": "0x563fed5918f413401885d441fab126deb91f2d34f630a1bce0af2a3a38834833",
+  "liquidityTx": "0x0619bc8ce78adb575a6cadb214ee295df61c073c076588f609e094483589d360",
+  "deployedAt": "2026-12-06T15:38:04.075Z",
+  "chainId": 11155111
+}

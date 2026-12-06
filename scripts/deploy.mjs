@@ -201,7 +201,12 @@ async function main() {
   if (!state.marketPoolSetTx) { state.marketPoolSetTx = (await write(ow, state.market, MARKET, "setPool", [3000, 60])).transactionHash; save(); }
   const [safe, rogue, safeIsZero] = await Promise.all(["safe", "rogue", "safeIsZero"].map((f) => pub.readContract({ address: state.market, abi: MARKET, functionName: f })));
   state.safe = safe; state.rogue = rogue; state.safeIsZero = safeIsZero;
-  const lk = await pub.readContract({ address: state.market, abi: MARKET, functionName: "poolKey" });
+  let lk;
+  for (let i = 0; i < 20; i++) { // public RPCs are load-balanced; wait until a node has seen setPool
+    lk = await pub.readContract({ address: state.market, abi: MARKET, functionName: "poolKey" });
+    if (Number(lk[3]) !== 0) break;
+    await new Promise((r) => setTimeout(r, 3000));
+  }
   state.leashKey = { currency0: lk[0], currency1: lk[1], fee: lk[2], tickSpacing: lk[3], hooks: lk[4] }; save();
   if (!state.alphaRecordsTx) {
     const calls = [
@@ -217,12 +222,14 @@ async function main() {
     log("leash pool initialized", state.leashPoolInitTx);
   }
   if (!state.leashLiquidityTx) {
-    await write(ow, state.usd, ERC20, "mint", [owner.address, 1_000n * 10n ** 18n]);
-    await write(ow, state.usd, ERC20, "approve", [state.market, maxUint256]);
-    state.bondTx = (await write(ow, state.market, MARKET, "postBond", [200n * 10n ** 18n])).transactionHash; save();
-    await write(ow, state.market, MARKET, "mint", [100n * 10n ** 18n]);
-    for (const t of [safe, rogue]) await write(ow, t, OUTCOME, "approve", [state.router, maxUint256]);
-    state.leashLiquidityTx = (await write(ow, state.router, ROUTER, "addLiquidity", [state.leashKey, { tickLower: -887220, tickUpper: 887220, liquidityDelta: 20n * 10n ** 18n, salt: zeroHash }])).transactionHash; save();
+    // public RPCs are load-balanced and lag: retry each simulated write until the node has caught up
+    const retry = async (f) => { for (let i = 0; ; i++) { try { return await f(); } catch (e) { if (i >= 8) throw e; await new Promise((r) => setTimeout(r, 4000)); } } };
+    if (!state.leashUsdMinted) { await retry(() => write(ow, state.usd, ERC20, "mint", [owner.address, 1_000n * 10n ** 18n])); state.leashUsdMinted = true; save(); }
+    await retry(() => write(ow, state.usd, ERC20, "approve", [state.market, maxUint256]));
+    if (!state.bondTx) { state.bondTx = (await retry(() => write(ow, state.market, MARKET, "postBond", [200n * 10n ** 18n]))).transactionHash; save(); }
+    if (!state.leashSetsMinted) { await retry(() => write(ow, state.market, MARKET, "mint", [100n * 10n ** 18n])); state.leashSetsMinted = true; save(); }
+    for (const t of [safe, rogue]) await retry(() => write(ow, t, OUTCOME, "approve", [state.router, maxUint256]));
+    state.leashLiquidityTx = (await retry(() => write(ow, state.router, ROUTER, "addLiquidity", [state.leashKey, { tickLower: -887220, tickUpper: 887220, liquidityDelta: 20n * 10n ** 18n, salt: zeroHash }]))).transactionHash; save();
     log("leash liquidity added", state.leashLiquidityTx);
   }
   if (!state.leashTx) { state.leashTx = (await write(ow, state.hook, HOOK, "leash", [agentsK.alpha.address, "alpha", state.market])).transactionHash; save(); log("alpha leashed", state.leashTx); }
