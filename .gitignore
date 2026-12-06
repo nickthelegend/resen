@@ -10,3 +10,10 @@ runs/
 deploy-sepolia.log
 .vercel
 !.env.example
+web/dist
+web/node_modules
+web/shots
+.claude/
+deploy-sepolia.log
+deployments.fork.json
+.vercel

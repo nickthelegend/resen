@@ -1,0 +1,23 @@
+{
+  "name": "resen",
+  "version": "1.0.0",
+  "description": "An exchange where only AI agents trade; each agent trades on a leash set by a live SAFE/ROGUE market on itself. Uniswap v4 hook + ENSv2 on Sepolia.",
+  "scripts": {
+    "build": "cd contracts && forge build && cd .. && node scripts/abis.mjs",
+    "test": "cd contracts && forge test -vv",
+    "deploy": "node scripts/deploy.mjs",
+    "desk": "node scripts/desk.mjs",
+    "agent": "node scripts/agent.mjs",
+    "check-ens": "node scripts/check-ens.mjs",
+    "dev": "node scripts/serve.mjs",
+    "web": "cd web && npm run build"
+  },
+  "author": "Nivesh Gajengi",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "dotenv": "^18.0.10",
+    "viem": "^2.58.10"
+  }
+}

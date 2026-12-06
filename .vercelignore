@@ -1,0 +1,10 @@
+contracts/lib
+contracts/out
+contracts/cache
+web/node_modules
+web/dist
+web/shots
+evidence
+deploy-sepolia.log
+deployments.fork.json
+.env
