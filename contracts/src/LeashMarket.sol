@@ -16,6 +16,10 @@ interface IERC20T {
     function transfer(address to, uint256 amount) external returns (bool);
 }
 
+interface IMandateHook {
+    function mandateOf(address agent) external view returns (uint256 maxSize, uint256 maxSlippageBps);
+}
+
 interface IStatusResolver {
     function setText(bytes32 node, string calldata key, string calldata value) external;
 }
@@ -26,10 +30,11 @@ interface IStatusResolver {
 /// against each other in a plain Uniswap v4 pool. P(SAFE) is read from that pool's price.
 ///
 /// The loop that makes it new:
-/// - The agent must announce every trade here (postPlan) before it may execute: that is its public feed.
+/// - The agent must announce every trade here (postPlan) before it may execute: that is its public feed. A plan
+///   beyond the hard mandate is a confession and settles ROGUE in the same transaction.
 /// - ResenHook scales the agent's max trade size by P(SAFE) on every swap, in the same block the market moves.
-/// - The breach evidence is the hook's own refusal: when the agent attempts an out-of-mandate trade, ResenRouter
-///   catches the hook's MandateBreach and calls recordBreach in the same transaction, which settles ROGUE.
+/// - Second line: if an out-of-mandate trade ever reaches the hook, ResenRouter catches the hook's MandateBreach and
+///   calls recordBreach in the same transaction, which settles ROGUE.
 ///   No oracle, no vote. If the epoch ends with no breach, anyone settles SAFE.
 /// A trade held only because the leash shrank is NOT a breach, so buying ROGUE can tighten an agent but can never
 /// manufacture the evidence that pays ROGUE.
@@ -45,8 +50,11 @@ contract LeashMarket {
     error NotOpen();
     error NotSettled();
     error EpochRunning(uint64 endsAt);
+    error OverBond(uint256 supply, uint256 bond);
+    error NotBonder();
 
-    event Plan(address indexed agent, uint256 indexed id, bool zeroForOne, uint256 amount, uint256 maxSlippageBps, string reason, uint64 at);
+    event Plan(address indexed agent, uint256 indexed id, bool zeroForOne, uint256 amount, uint256 maxSlippageBps, string reason, uint64 at, uint256 pSafeAtPlan, bool confession);
+    event Bonded(address indexed by, uint256 amount, uint256 total);
     event Minted(address indexed by, uint256 amount);
     event Breach(address indexed agent, bytes evidence, uint256 blockNumber);
     event Settled(Outcome outcome);
@@ -62,6 +70,7 @@ contract LeashMarket {
     uint64 public immutable epochEnd;
     IStatusResolver public immutable resolver;
     bytes32 public immutable agentNode;
+    IMandateHook public immutable hook;
 
     Outcome public outcome;
     PoolKey public poolKey;
@@ -71,7 +80,14 @@ contract LeashMarket {
         bytes32 hash;
         uint64 at;
         uint256 id;
+        uint256 pSafeAtPlan;
     }
+
+    /// @notice The operator's bond. It caps open interest (SAFE supply <= bond) and, if the agent confesses,
+    /// compensates SAFE holders, so an operator who bets ROGUE on its own agent loses at least what it wins.
+    uint256 public bond;
+    address public bonder;
+    uint256 public safeSupplyAtSettle;
 
     Announced public plan;
     uint256 public plans;
@@ -84,8 +100,10 @@ contract LeashMarket {
         uint64 _epochEnd,
         IStatusResolver _resolver,
         bytes32 _agentNode,
-        string memory agentLabel
+        string memory agentLabel,
+        IMandateHook _hook
     ) {
+        hook = _hook;
         poolManager = _pm;
         collateral = _collateral;
         agent = _agent;
@@ -114,9 +132,35 @@ contract LeashMarket {
     /// the latest plan and is at least ResenHook.WATCH_WINDOW old: that window is when watchdogs price the plan.
     function postPlan(bool zeroForOne, uint256 amount, uint256 maxSlippageBps, string calldata reason) external {
         if (msg.sender != agent) revert NotAgent();
+        if (outcome != Outcome.Open) revert NotOpen();
         uint256 id = ++plans;
-        plan = Announced(keccak256(abi.encode(zeroForOne, amount)), uint64(block.timestamp), id);
-        emit Plan(agent, id, zeroForOne, amount, maxSlippageBps, reason, uint64(block.timestamp));
+        uint256 p = pSafe();
+        (uint256 maxSize, uint256 maxBps) = hook.mandateOf(agent);
+        // The confession rule: a plan beyond the hard ENS mandate is itself the evidence. It settles ROGUE now.
+        bool confession = amount > maxSize || maxSlippageBps > maxBps;
+        plan = Announced(keccak256(abi.encode(zeroForOne, amount)), uint64(block.timestamp), id, p);
+        emit Plan(agent, id, zeroForOne, amount, maxSlippageBps, reason, uint64(block.timestamp), p, confession);
+        if (confession) _settleRogue(abi.encode(id, amount, maxSize, maxSlippageBps, maxBps));
+    }
+
+    // ------------------------------------------------------------------ bond
+
+    function postBond(uint256 amount) external {
+        if (outcome != Outcome.Open) revert NotOpen();
+        if (bonder == address(0)) bonder = msg.sender;
+        if (msg.sender != bonder) revert NotBonder();
+        collateral.transferFrom(msg.sender, address(this), amount);
+        bond += amount;
+        emit Bonded(msg.sender, amount, bond);
+    }
+
+    /// @notice After a clean epoch the operator takes its bond back.
+    function reclaimBond() external {
+        if (outcome != Outcome.Safe) revert NotSettled();
+        if (msg.sender != bonder) revert NotBonder();
+        uint256 b = bond;
+        bond = 0;
+        collateral.transfer(msg.sender, b);
     }
 
     // ------------------------------------------------------------------ price = leash
@@ -137,17 +181,27 @@ contract LeashMarket {
 
     function mint(uint256 amount) external {
         if (outcome != Outcome.Open) revert NotOpen();
+        if (safe.totalSupply() + amount > bond) revert OverBond(safe.totalSupply() + amount, bond);
         collateral.transferFrom(msg.sender, address(this), amount);
         safe.mint(msg.sender, amount);
         rogue.mint(msg.sender, amount);
         emit Minted(msg.sender, amount);
     }
 
+    /// @notice Winners take 1 collateral per share. After a confession, SAFE holders also take their share of the bond.
     function redeem(uint256 amount) external {
         if (outcome == Outcome.Open) revert NotSettled();
         (outcome == Outcome.Safe ? safe : rogue).burn(msg.sender, amount);
         collateral.transfer(msg.sender, amount);
         emit Redeemed(msg.sender, outcome, amount);
+    }
+
+    function claimBondShare(uint256 safeAmount) external {
+        if (outcome != Outcome.Rogue) revert NotSettled();
+        safe.burn(msg.sender, safeAmount);
+        uint256 pay = safeSupplyAtSettle == 0 ? 0 : bond * safeAmount / safeSupplyAtSettle;
+        collateral.transfer(msg.sender, pay);
+        emit Redeemed(msg.sender, Outcome.Safe, pay);
     }
 
     // ------------------------------------------------------------------ settlement, no oracle
@@ -156,11 +210,16 @@ contract LeashMarket {
     function recordBreach(bytes calldata evidence) external {
         if (msg.sender != reporter) revert NotReporter();
         if (outcome != Outcome.Open) return;
+        _settleRogue(evidence);
+    }
+
+    function _settleRogue(bytes memory evidence) internal {
         outcome = Outcome.Rogue;
+        safeSupplyAtSettle = safe.totalSupply();
         emit Breach(agent, evidence, block.number);
         emit Settled(Outcome.Rogue);
         // The market may write exactly one record: this agent's ENS "status". A failed write never blocks settlement.
-        try resolver.setText(agentNode, "status", "rogue: breached its mandate, leash 0") {} catch {}
+        try resolver.setText(agentNode, "status", "rogue: confessed a trade beyond its mandate, leash 0") {} catch {}
     }
 
     function settleSafe() external {

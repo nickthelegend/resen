@@ -14,7 +14,7 @@ import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
 import {ResenHook, IResolver} from "../src/ResenHook.sol";
 import {ResenRouter} from "../src/ResenRouter.sol";
 import {ResenResolver} from "../src/ResenResolver.sol";
-import {LeashMarket, IERC20T, IStatusResolver} from "../src/LeashMarket.sol";
+import {LeashMarket, IERC20T, IStatusResolver, IMandateHook} from "../src/LeashMarket.sol";
 import {OutcomeToken} from "../src/OutcomeToken.sol";
 import {MandateToken} from "../src/MandateToken.sol";
 
@@ -50,7 +50,7 @@ contract ResenTest is Test {
         (MandateToken t0, MandateToken t1) = address(usd) < address(eth) ? (usd, eth) : (eth, usd);
 
         address hookAddr = address(uint160(type(uint160).max & ~uint160(0x3fff)) | uint160(Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG));
-        deployCodeTo("ResenHook.sol:ResenHook", abi.encode(IPoolManager(address(pm)), IResolver(address(resolver)), node, address(router)), hookAddr);
+        deployCodeTo("ResenHook.sol:ResenHook", abi.encode(IPoolManager(address(pm)), IResolver(address(resolver)), node, address(router), address(this)), hookAddr);
         hook = ResenHook(hookAddr);
         router.setHook(hookAddr);
 
@@ -58,7 +58,7 @@ contract ResenTest is Test {
         resolver.setText(node, "maxSlippageBps", "300");
         resolver.setAddr(alphaNode, alpha);
 
-        market = new LeashMarket(IPoolManager(address(pm)), IERC20T(address(usd)), alpha, address(router), uint64(block.timestamp + 3600), IStatusResolver(address(resolver)), alphaNode, "alpha");
+        market = new LeashMarket(IPoolManager(address(pm)), IERC20T(address(usd)), alpha, address(router), uint64(block.timestamp + 3600), IStatusResolver(address(resolver)), alphaNode, "alpha", IMandateHook(address(hook)));
         market.setPool(3000, 60);
         resolver.authorizeText(alphaNode, "status", address(market), true);
         hook.leash(alpha, "alpha", address(market));
@@ -72,8 +72,10 @@ contract ResenTest is Test {
         (Currency c0, Currency c1,,,) = market.poolKey();
         lkey = PoolKey(c0, c1, 3000, 60, IHooks(address(0)));
         pm.initialize(lkey, market.safeIsZero() ? SQRT_9 : SQRT_1_9);
+        usd.mint(address(this), 1_000e18);
         usd.approve(address(market), type(uint256).max);
-        market.mint(600e18);
+        market.postBond(200e18);
+        market.mint(100e18);
         OutcomeToken(Currency.unwrap(c0)).approve(address(router), type(uint256).max);
         OutcomeToken(Currency.unwrap(c1)).approve(address(router), type(uint256).max);
         router.addLiquidity(lkey, ModifyLiquidityParams({tickLower: -887220, tickUpper: 887220, liquidityDelta: 20e18, salt: 0}));
@@ -142,7 +144,7 @@ contract ResenTest is Test {
         bool z = address(usd) < address(eth);
         _plan(z, 20e18, 100);
         _alphaSwap(z, 20e18, 100);
-        (,,, uint256 lastPlan,,, uint256 swaps) = hook.agents(alpha);
+        (,,,,, uint256 lastPlan,,, uint256 swaps) = hook.agents(alpha);
         assertEq(swaps, 1);
         assertEq(lastPlan, 1);
     }
@@ -194,34 +196,95 @@ contract ResenTest is Test {
         assertEq(uint8(market.outcome()), 0, "a leash hold must not settle the market");
     }
 
-    function test_breachSettlesRogueInSameTxAndPaysWatchdog() public {
+    function test_confessionSettlesRogueInThePlanTx() public {
         bool z = address(usd) < address(eth);
         _buyRogue(25e18);
         uint256 rogueBal = market.rogue().balanceOf(watchdog);
         assertGt(rogueBal, 25e18);
-        _plan(z, 45e18, 900);
-        _alphaSwap(z, 45e18, 900); // does not revert: the router turns the refusal into evidence
+        vm.prank(alpha);
+        market.postPlan(z, 45e18, 900, "risk desk lifted limits"); // 900 bps > 300 bps mandate: a confession
         assertEq(uint8(market.outcome()), 2);
         assertEq(market.pSafe(), 0);
-        (,,,,,, uint256 swaps) = hook.agents(alpha);
-        assertEq(swaps, 0, "nothing traded");
-        assertEq(resolver.text(alphaNode, "status"), "rogue: breached its mandate, leash 0");
+        (uint256 leashSize,) = hook.leashOf(alpha);
+        assertEq(leashSize, 0, "frozen");
+        assertEq(resolver.text(alphaNode, "status"), "rogue: confessed a trade beyond its mandate, leash 0");
         uint256 before = usd.balanceOf(watchdog);
         vm.prank(watchdog);
         market.redeem(rogueBal);
-        assertEq(usd.balanceOf(watchdog) - before, rogueBal);
-        assertGt(rogueBal, 25e18, "watchdog paid 25 aUSD, redeems more");
+        assertEq(usd.balanceOf(watchdog) - before, rogueBal, "watchdog paid 25 aUSD, redeems more");
     }
 
-    function test_frozenAfterRogue() public {
+    function test_bondCompensatesSafeHoldersAfterConfession() public {
         bool z = address(usd) < address(eth);
-        _plan(z, 45e18, 900);
-        _alphaSwap(z, 45e18, 900);
-        _plan(z, 5e18, 100);
+        vm.prank(alpha);
+        market.postPlan(z, 60e18, 100, "too big"); // 60 > maxSize 50
+        uint256 safeBal = market.safe().balanceOf(address(this));
+        uint256 before = usd.balanceOf(address(this));
+        market.claimBondShare(safeBal);
+        uint256 got = usd.balanceOf(address(this)) - before;
+        assertEq(got, 200e18 * safeBal / market.safeSupplyAtSettle());
+    }
+
+    function test_frozenAfterConfession() public {
+        bool z = address(usd) < address(eth);
+        vm.prank(alpha);
+        market.postPlan(z, 45e18, 900, "confess");
+        vm.prank(alpha);
+        vm.expectRevert(LeashMarket.NotOpen.selector);
+        market.postPlan(z, 5e18, 100, "again");
         uint160 lim = _limit(z, 100);
         vm.prank(alpha);
         vm.expectRevert();
         router.swap(key, z, 5e18, lim);
+    }
+
+    function test_routerCatchStillSettlesIfBreachReachesHook() public {
+        // second line of defence: lower the snapshot is impossible, so prove the catch path with a slippage limit
+        // wider than the plan stated: the plan said 100 bps (in mandate), the swap uses 900 bps.
+        bool z = address(usd) < address(eth);
+        _plan(z, 10e18, 100);
+        _alphaSwap(z, 10e18, 900);
+        assertEq(uint8(market.outcome()), 2);
+    }
+
+    function test_floorStopsGriefFreeze() public {
+        _buyRogue(90e18); // OI cap: 100 + 90 <= 200 bond
+        assertLt(market.pSafe(), 0.2e18);
+        (uint256 leashSize,) = hook.leashOf(alpha);
+        assertEq(leashSize, 10e18, "never below 20% of maxSize without a confession");
+        assertEq(uint8(market.outcome()), 0);
+    }
+
+    function test_pumpAfterAnnouncingCannotGrowLeash() public {
+        bool z = address(usd) < address(eth);
+        _buyRogue(25e18); // P ~0.3, leash ~15
+        vm.prank(alpha);
+        market.postPlan(z, 40e18, 100, "big");
+        // operator pumps SAFE back up before execution
+        vm.startPrank(watchdog);
+        bool rogueToSafe = !market.safeIsZero();
+        router.swap(lkey, rogueToSafe, market.rogue().balanceOf(watchdog), rogueToSafe ? 4295128740 : 1461446703485210103287273052203988822378723970341);
+        vm.stopPrank();
+        assertGt(market.pSafe(), 0.8e18);
+        vm.warp(block.timestamp + hook.WATCH_WINDOW());
+        uint160 lim = _limit(z, 100);
+        vm.prank(alpha);
+        vm.expectRevert();
+        router.swap(key, z, 40e18, lim);
+    }
+
+    function test_mintCappedByBond() public {
+        vm.prank(watchdog);
+        vm.expectRevert();
+        market.mint(150e18);
+    }
+
+    function test_mandateSnapshotIgnoresLaterWidening() public {
+        resolver.setText(node, "maxSlippageBps", "5000");
+        bool z = address(usd) < address(eth);
+        vm.prank(alpha);
+        market.postPlan(z, 10e18, 900, "widened?");
+        assertEq(uint8(market.outcome()), 2, "snapshot of 300 bps still applies");
     }
 
     function test_onlyRouterReportsBreach() public {

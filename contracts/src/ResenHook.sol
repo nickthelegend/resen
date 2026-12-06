@@ -22,7 +22,8 @@ interface ILeashMarket {
     function agent() external view returns (address);
     function pSafe() external view returns (uint256);
     function outcome() external view returns (uint8);
-    function plan() external view returns (bytes32 hash, uint64 at, uint256 id);
+    function plan() external view returns (bytes32 hash, uint64 at, uint256 id, uint256 pSafeAtPlan);
+    function bond() external view returns (uint256);
 }
 
 /// @title Resen: the leash is a market.
@@ -38,6 +39,9 @@ contract ResenHook is IHooks {
     using StateLibrary for IPoolManager;
 
     uint64 public constant WATCH_WINDOW = 30;
+    /// @notice Buying ROGUE can tighten an agent, never freeze it: the leash never falls below 20% of maxSize.
+    /// Only a confession (settled ROGUE) takes it to 0.
+    uint256 public constant FLOOR = 0.2e18;
 
     error NotPoolManager();
     error UntrustedRouter();
@@ -48,6 +52,7 @@ contract ResenHook is IHooks {
     error Unannounced(uint256 planId, uint64 planAt, uint64 readyAt);
     error MandateBreach(uint256 size, uint256 maxSize, uint256 slippageBps, uint256 maxSlippageBps);
     error LeashHeld(uint256 size, uint256 leash, uint256 pSafe);
+    error NoBond(address agent);
     error HookNotImplemented();
 
     event AgentRegistered(address indexed agent, string label, bytes32 node, address market);
@@ -63,6 +68,8 @@ contract ResenHook is IHooks {
         bool registered;
         string label;
         address market;
+        uint256 maxSize; // mandate snapshot at leash time: the operator cannot widen it mid-epoch
+        uint256 maxSlippageBps;
         uint256 lastPlan;
         int256 inv0;
         int256 inv1;
@@ -74,12 +81,12 @@ contract ResenHook is IHooks {
     PoolKey public poolKey;
     bool public poolSet;
 
-    constructor(IPoolManager _pm, IResolver _resolver, bytes32 _deskNode, address _router) {
+    constructor(IPoolManager _pm, IResolver _resolver, bytes32 _deskNode, address _router, address _owner) {
         poolManager = _pm;
         resolver = _resolver;
         deskNode = _deskNode;
         router = _router;
-        owner = msg.sender;
+        owner = _owner; // the hook is deployed through the CREATE2 factory, so msg.sender is not the desk owner
         Hooks.validateHookPermissions(
             IHooks(address(this)),
             Hooks.Permissions({
@@ -135,6 +142,8 @@ contract ResenHook is IHooks {
         a.registered = true;
         a.label = label;
         a.market = market;
+        a.maxSize = deskUint("maxSize");
+        a.maxSlippageBps = deskUint("maxSlippageBps");
         emit AgentRegistered(agentAddr, label, node, market);
     }
 
@@ -142,12 +151,24 @@ contract ResenHook is IHooks {
         return agents[agentAddr].market;
     }
 
-    /// @notice The agent's live max trade size: maxSize x P(SAFE).
+    function mandateOf(address agentAddr) external view returns (uint256, uint256) {
+        Agent storage a = agents[agentAddr];
+        return (a.maxSize, a.maxSlippageBps);
+    }
+
+    /// @notice maxSize x max(P, FLOOR); 0 once the agent's market settled ROGUE.
+    function leashAt(address agentAddr, uint256 p) public view returns (uint256) {
+        Agent storage a = agents[agentAddr];
+        if (a.market == address(0) || ILeashMarket(a.market).outcome() == 2) return 0;
+        return a.maxSize * (p > FLOOR ? p : FLOOR) / 1e18;
+    }
+
+    /// @notice The agent's live max trade size and P(SAFE).
     function leashOf(address agentAddr) public view returns (uint256 leashSize, uint256 p) {
         address m = agents[agentAddr].market;
         if (m == address(0)) return (0, 0);
         p = ILeashMarket(m).pSafe();
-        leashSize = deskUint("maxSize") * p / 1e18;
+        leashSize = leashAt(agentAddr, p);
     }
 
     function pnlOf(address agentAddr) public view returns (int256) {
@@ -191,21 +212,22 @@ contract ResenHook is IHooks {
         // price moves ~2x the sqrt-price move: bps = 2 * dist / sqrtP * 10_000
         uint256 bps = FullMath.mulDiv(dist, 20_000, sqrtP);
 
-        // 2. announced, and old enough for watchdogs to have priced it
-        (bytes32 h, uint64 at, uint256 id) = m.plan();
+        // 2. bonded, announced, and old enough for watchdogs to have priced it
+        if (m.bond() == 0) revert NoBond(agentAddr);
+        (bytes32 h, uint64 at, uint256 id, uint256 pAtPlan) = m.plan();
         uint64 readyAt = at + WATCH_WINDOW;
         if (id == 0 || id <= a.lastPlan || block.timestamp < readyAt || h != keccak256(abi.encode(params.zeroForOne, size))) {
             revert Unannounced(id, at, readyAt);
         }
 
-        // 3. the hard mandate from ENS: a breach is evidence, and settles the market ROGUE
-        uint256 maxSize = deskUint("maxSize");
-        uint256 maxBps = deskUint("maxSlippageBps");
-        if (size > maxSize || bps > maxBps) revert MandateBreach(size, maxSize, bps, maxBps);
+        // 3. the hard mandate, snapshotted from ENS: a breach is evidence and settles the market ROGUE
+        if (size > a.maxSize || bps > a.maxSlippageBps) revert MandateBreach(size, a.maxSize, bps, a.maxSlippageBps);
 
-        // 4. the leash: the market's live price
-        uint256 p = m.pSafe();
-        uint256 leashSize = maxSize * p / 1e18;
+        // 4. the leash, asymmetric: the lower of P(SAFE) at announcement and now. It shrinks the moment watchdogs
+        //    sell SAFE after a plan, but pumping SAFE after announcing cannot grow it for that trade.
+        uint256 pNow = m.pSafe();
+        uint256 p = pNow < pAtPlan ? pNow : pAtPlan;
+        uint256 leashSize = leashAt(agentAddr, p);
         if (size > leashSize) revert LeashHeld(size, leashSize, p);
 
         a.lastPlan = id;
